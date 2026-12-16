@@ -85,6 +85,7 @@ h1 { font-size: clamp(44px, 5.6vw, 124px); }
     max-width: 30ch;
     font-size: clamp(17px, 1.6vw, 32px);
     line-height: 1.35;
+    min-height: 2.7em;   /* two lines, so a shorter text moves nothing below */
     color: var(--muted);
 }
 .count {

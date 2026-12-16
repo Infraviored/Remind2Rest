@@ -52,6 +52,12 @@
         line-height: 1;
         color: var(--line);
     }
+    /* Fixed digit width: the "s" stays put when the countdown drops below 10. */
+    #count {
+        display: inline-block;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+    }
     .count small {
         font-size: 0.3em;
         font-weight: 600;
@@ -62,7 +68,8 @@
     .hint {
         font-size: clamp(16px, 1.6vw, 34px);
         font-weight: 500;
-        max-width: 22ch;
+        /* One line in both states, so nothing moves when the text changes. */
+        white-space: nowrap;
         text-align: right;
     }
 
@@ -101,6 +108,7 @@
     const countEl = document.getElementById('count');
     const hint = document.getElementById('hint');
     const bar = document.getElementById('bar');
+    countEl.style.minWidth = `${String(Math.ceil(duration)).length}ch`;
 
     // Holding a mouse button (or touch) pauses the flashing; the countdown keeps running.
     let held = false;
