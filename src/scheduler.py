@@ -93,6 +93,8 @@ def build_snapshot():
 def trigger_fields():
     """trigger_url for the webhook messages while triggers are on, so the receiver needs no
     address of this computer of its own."""
+    if trigger_server.port is None:
+        return {}
     url = trigger_url((current_config or {}).get("triggers"))
     return {"trigger_url": url} if url else {}
 

@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 # spacing_min: a "due" waits until this many minutes after the last reminder window of any type.
 DEFAULTS = {"enabled": False, "port": 8737, "token": "", "min_repeat_min": 30, "spacing_min": 10}
 ACTIONS = ("due", "done")
+MAX_CLIENTS = 16
 
 
 def normalize(conf):
@@ -66,6 +67,23 @@ def trigger_url(conf):
 class _Handler(BaseHTTPRequestHandler):
     timeout = 5  # s; a client that stalls does not keep its thread
 
+    def handle(self):
+        timer = threading.Timer(self.timeout, self._abort)
+        timer.daemon = True
+        timer.start()
+        try:
+            super().handle()
+        except OSError:
+            pass
+        finally:
+            timer.cancel()
+
+    def _abort(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
     def do_POST(self):
         try:
             length = min(max(int(self.headers.get("Content-Length") or 0), 0), 4096)
@@ -98,6 +116,31 @@ class _Handler(BaseHTTPRequestHandler):
         pass  # the request line holds the token
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer capped at MAX_CLIENTS concurrent requests."""
+    daemon_threads = True
+
+    def __init__(self, *args, max_clients=None, **kwargs):
+        self._slots = threading.Semaphore(MAX_CLIENTS if max_clients is None else max_clients)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class TriggerServer:
     """Runs the listener while config["triggers"] is enabled; on_trigger(reminder, action) returns
     (result, reason)."""
@@ -114,15 +157,15 @@ class TriggerServer:
         wanted = (conf["port"], conf["token"]) if conf and conf.get("enabled") and conf.get("token") else None
         if wanted == self._running:
             return False
+        was_running = self._running is not None
         self.stop()
         if wanted is None:
             return True
         try:
-            server = ThreadingHTTPServer((self._host, wanted[0]), _Handler)
+            server = _HTTPServer((self._host, wanted[0]), _Handler)
         except OSError as e:
             logging.error(f"Triggers: cannot listen on port {wanted[0]}: {e}")
-            return True
-        server.daemon_threads = True
+            return was_running
         server.token = wanted[1]
         server.on_trigger = self._on_trigger
         server.reminders = self._reminders

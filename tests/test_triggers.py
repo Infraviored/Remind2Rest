@@ -1,5 +1,7 @@
 import json
+import socket
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -96,6 +98,57 @@ class ServerTest(unittest.TestCase):
     def test_off_stops_listening(self):
         self.assertTrue(self.server.configure({"enabled": False, "port": 0, "token": "secret"}))
         self.assertIsNone(self.server.port)
+
+    def test_stalled_slowloris_client_is_aborted(self):
+        with mock.patch.object(triggers._Handler, "timeout", 0.15):
+            with socket.create_connection(("127.0.0.1", self.server.port), timeout=2) as sock:
+                sock.sendall(b"POST /trigger/")
+                sock.setblocking(False)
+                deadline = time.monotonic() + 1.5
+                closed = False
+                while time.monotonic() < deadline:
+                    try:
+                        sock.sendall(b"x")
+                        if sock.recv(1) == b"":
+                            closed = True
+                            break
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        closed = True
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(closed)
+        self.assertEqual(self.post("/trigger/secret/airing/due"), (200, {"result": "shown", "reason": None}))
+
+    def test_excess_concurrent_clients_rejected_and_slots_recovered(self):
+        self.server.stop()
+        with mock.patch.object(triggers, "MAX_CLIENTS", 1), \
+             mock.patch.object(triggers._Handler, "timeout", 0.2):
+            self.assertTrue(self.server.configure({"enabled": True, "port": 0, "token": "secret"}))
+            with socket.create_connection(("127.0.0.1", self.server.port), timeout=2) as holder:
+                holder.sendall(b"POST /trigger/")
+                time.sleep(0.05)
+                with socket.create_connection(("127.0.0.1", self.server.port), timeout=2) as extra:
+                    extra.sendall(b"POST /trigger/secret/airing/due HTTP/1.0\r\n\r\n")
+                    self.assertEqual(extra.recv(1024), b"")
+            time.sleep(0.25)
+            self.assertEqual(self.post("/trigger/secret/airing/due"), (200, {"result": "shown", "reason": None}))
+
+    def test_bind_failure_reports_no_change_and_no_trigger_url(self):
+        blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        self.addCleanup(blocker.close)
+        busy_port = blocker.getsockname()[1]
+
+        failing = triggers.TriggerServer(lambda m, a: ("shown", None), {"airing": {}}, host="127.0.0.1")
+        self.assertFalse(failing.configure({"enabled": True, "port": busy_port, "token": "secret"}))
+        self.assertIsNone(failing.port)
+
+        with mock.patch.object(scheduler, "current_config", config(port=busy_port)), \
+             mock.patch.object(scheduler, "trigger_server", failing):
+            self.assertEqual(scheduler.trigger_fields(), {})
 
 
 if __name__ == "__main__":
