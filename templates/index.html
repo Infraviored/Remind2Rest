@@ -571,6 +571,40 @@
                 </div>
             </div>
         </section>
+
+        <!-- Triggers: another system on the network shows a reminder or reports it done (src/triggers.py) -->
+        <section v-if="config.triggers" class="glass-card rounded-2xl px-5 pt-3.5 pb-4 border border-outline-variant/10">
+            <div class="flex items-center gap-2 mb-3">
+                <span class="material-symbols-outlined text-xl text-rose-300">bolt</span>
+                <h3 class="text-base font-bold tracking-tight">Triggers</h3>
+                <p class="flex-1 min-w-0 text-[11px] text-outline truncate ml-1">A sensor or script on your network can show a reminder, e.g. Fresh Air when CO2 is high</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <label class="check-row" title="Listen on the local network. Only calls with the secret URL are accepted">
+                    <input type="checkbox" v-model="config.triggers.enabled"
+                        class="w-4 h-4 rounded border-outline-variant bg-surface-container-lowest text-rose-400" />
+                    Allow triggers
+                </label>
+                <label class="field" title="TCP port the service listens on">
+                    <span>Port</span>
+                    <input v-model.number="config.triggers.port" type="number" min="1024" max="65535" :style="fitWidth(config.triggers.port)" />
+                </label>
+                <label class="field" title="A trigger waits until this long after the last reminder of any type">
+                    <span>Wait after a reminder</span>
+                    <input v-model.number="config.triggers.spacing_min" type="number" min="0" :style="fitWidth(config.triggers.spacing_min)" />
+                    <span>min</span>
+                </label>
+                <label class="field" title="A trigger is ignored this long after the same reminder was shown or reported done">
+                    <span>Ignore repeats for</span>
+                    <input v-model.number="config.triggers.min_repeat_min" type="number" min="0" :style="fitWidth(config.triggers.min_repeat_min)" />
+                    <span>min</span>
+                </label>
+                <button type="button" @click="copyTriggerUrl" class="btn" title="The URL holds a secret; append /<reminder>/due or /<reminder>/done. Save first">
+                    <span class="material-symbols-outlined">content_copy</span>Copy URL
+                </button>
+                <span v-if="triggerNote" class="text-[11px] text-outline">{{ triggerNote }}</span>
+            </div>
+        </section>
     </div>
 
     <script src="../static/js/distribute.js"></script>

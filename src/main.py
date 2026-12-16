@@ -16,7 +16,7 @@ from src.config import CONFIG_PATH, LOG_PATH, SOCKET_FAMILY, ADDR, VERSION, load
 from src.library import LIBRARY
 from src.conference import detector as conference
 from src.ipc import create_server_socket, cleanup_socket
-from src.scheduler import schedule_reminders, get_current_status, launch_reminder, pause, resume, prewarm, snooze, report_drink, report_rating, emit, start_activity, activity
+from src.scheduler import schedule_reminders, get_current_status, launch_reminder, pause, resume, prewarm, snooze, report_drink, report_rating, emit, start_activity, activity, trigger_fields, trigger_server
 
 # Determine root script directory
 script_dir = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -65,7 +65,7 @@ def main():
         logging.info("Remind2Rest daemon started successfully")
         start_activity()
         schedule_reminders(scheduler, config)
-        emit("daemon", state="started", version=VERSION)
+        emit("daemon", state="started", version=VERSION, **trigger_fields())
 
         stop = threading.Event()
         # systemd stops the service with SIGTERM: leave the loop like QUIT, so the shutdown below runs
@@ -218,6 +218,7 @@ def main():
 
             time.sleep(0.1)
         logging.info("Remind2Rest daemon stopped")
+        trigger_server.stop()
         scheduler.shutdown(wait=True)
         activity.tick()
         activity.save()

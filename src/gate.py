@@ -127,6 +127,19 @@ class ReminderGate:
             return self._pending[0] if self._pending else None
 
     @property
+    def window_open(self):
+        with self._mutex:
+            return self._window_open()
+
+    def cancel(self, module):
+        """Forget a deferred reminder of this type: it was taken care of."""
+        with self._mutex:
+            if self._pending and self._pending[0] == module:
+                self._pending = None
+                logging.info(f"Dropped deferred {module}: done already")
+                self._emit("reminder_skipped", module=module, reason="done")
+
+    @property
     def blocked_by_lock_or_conference(self):
         with self._mutex:
             return bool(self._locked or self._conference)

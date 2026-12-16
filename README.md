@@ -121,14 +121,14 @@ If *Webhook* is set, Remind2Rest POSTs JSON messages there. Each carries `type`,
 - `drink`: every drink logged on the water page. `kind` is `water` or `coffee`; `today_ml` is the day's total including coffee.
 - `screen`: `state` is `locked` or `unlocked`.
 - `suspend`: the machine woke up after `gap_s` seconds.
-- `daemon`: `state` is `started` or `stopped`; `version`.
-- `reminder_shown`: `module`, `trigger` is `scheduled`, `now`, `after_snooze` or `deferred`.
+- `daemon`: `state` is `started` or `stopped`; `version`; `trigger_url` when [triggers](#triggers-reminders-set-off-from-outside) are on (secret).
+- `reminder_shown`: `module`, `trigger` is `scheduled`, `now`, `after_snooze`, `deferred` or `external` (see [Triggers](#triggers-reminders-set-off-from-outside)).
 - `reminder_closed`: `module`, `duration_s`.
 - `reminder_snoozed`: `module`, `minutes`, `count` (Laters in a row).
-- `reminder_skipped`: `module`, `reason` is `paused`, `goal_reached`, `snoozed` or `dropped`.
+- `reminder_skipped`: `module`, `reason` is `paused`, `goal_reached`, `snoozed`, `done` or `dropped`.
 - `posture_rating`: `rating` (1 to 5).
 - `pause`: `paused_until` (ISO time with offset), or `null` on resume.
-- `snapshot`: the whole state at once, sent at start, every 15 minutes and (at most once a minute) when the pause, the conference or the drink totals changed: `paused_until` (or `null`), `conference` (`on`/`off`), `today_ml`, `coffee_ml`, `goal_ml`, `active_min_today` (minutes today with the screen unlocked and the machine awake) and `next` (module to ISO time of its next regular reminder, enabled modules only).
+- `snapshot`: the whole state at once, sent at start, every 15 minutes and (at most once a minute) when the pause, the conference or the drink totals changed: `paused_until` (or `null`), `conference` (`on`/`off`), `today_ml`, `coffee_ml`, `goal_ml`, `active_min_today` (minutes today with the screen unlocked and the machine awake) and `next` (module to ISO time of its next regular reminder, enabled modules only), and `trigger_url` when triggers are on.
 
 ```json
 {"type": "conference", "host": "my-laptop", "time": "2026-10-30T10:15:00+01:00", "state": "on", "reasons": ["microphone", "camera"]}
@@ -154,6 +154,31 @@ actions:
 ```
 
 The URL to enter is then `https://<your Home Assistant>/api/webhook/remind2rest-REPLACE-WITH-A-RANDOM-ID`. A `test` turns the helper off; filter on `trigger.json.state` if that matters.
+
+## Triggers (reminders set off from outside)
+
+Besides its regular times a reminder can be shown by another system on your network, for example Home Assistant when a CO2 sensor reads high. Switch on *Allow triggers* in the settings window (off by default). The service then listens on the chosen port and accepts:
+
+```
+POST <trigger url>/<reminder>/due    show the reminder
+POST <trigger url>/<reminder>/done   it was taken care of (window opened, ...)
+```
+
+`<reminder>` is a key from the [library](#reminder-library), e.g. `airing`; the type has to be enabled. With regular times it is timer and trigger, with none it shows on triggers only. The answer is JSON `{"result": "shown" | "deferred" | "waiting" | "ignored" | "done", "reason": ...}`.
+
+- A `due` never stacks: it waits until *Wait after a reminder* has passed since the last window, and is ignored within *Ignore repeats for* of the same type, while paused or snoozed.
+- The regular times do not move. One is left out if the type was shown or reported done within half the gap before it.
+
+The URL is `http://<this computer>:<port>/trigger/<secret>`. Copy it with *Copy URL*; if a webhook is set, the `daemon` and `snapshot` messages also carry it as `trigger_url`. Anyone who knows it can show reminders, so keep it secret. It is plain HTTP, meant for the local network only: do not forward the port.
+
+Home Assistant:
+
+```yaml
+rest_command:
+  remind2rest:
+    url: "{{ states('input_text.remind2rest_url') }}/{{ reminder }}/{{ event }}"
+    method: POST
+```
 
 ## Reminder library
 

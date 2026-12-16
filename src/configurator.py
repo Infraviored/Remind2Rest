@@ -11,6 +11,7 @@ import time
 import webview
 
 from src.conference import post_webhook, redact, format_error
+from src.triggers import ensure_token, trigger_url
 from src.config import ADDR, IS_WINDOWS, SOCKET_FAMILY, load_config, save_config
 from src.library import LIBRARY
 from src.scheduler import spawn_reminder
@@ -124,6 +125,7 @@ class Api:
             conf = config["conference"]
             url = conf["webhook_url"].strip()
             conf.update(webhook_url="", webhook_set=bool(url), webhook_masked=mask_webhook(url) if url else "")
+            config["triggers"]["token"] = ""  # a secret too; save_config keeps the saved one
         return config
 
     def mask_webhook(self, url):
@@ -142,10 +144,18 @@ class Api:
             conf.pop("webhook_masked", None)
             if keep and not str(conf.get("webhook_url") or "").strip():
                 conf["webhook_url"] = saved_webhook()
+        triggers = config.get("triggers")
+        if isinstance(triggers, dict):
+            triggers["token"] = ((load_config() or {}).get("triggers") or {}).get("token", "")
+            ensure_token(triggers)
         save_config(config)
         if send_command_to_service("RELOAD"):
             return {"status": "success", "message": "Configuration saved and service reloaded"}
         return {"status": "warning", "message": "Configuration saved but service is not running"}
+
+    def trigger_url(self):
+        """For the "Copy URL" button: the saved trigger URL, "" while triggers are off."""
+        return trigger_url((load_config() or {}).get("triggers")) or ""
 
     def _spawn_fallback(self, module, settings):
         proc = spawn_reminder(module, settings)
