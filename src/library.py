@@ -1,6 +1,6 @@
 import copy
 
-from src import conference
+from src import conference, triggers
 
 # One entry per reminder type; the page lives in reminders/<type>/reminder.html (see reminders/README.md).
 # icon: Material Symbols name for the settings window, symbolic_icon: GNOME icon for the top bar.
@@ -90,6 +90,7 @@ def fill_defaults(config):
         for name, value in entry["defaults"].items():
             module.setdefault(name, copy.deepcopy(value))
     conference.fill_defaults(config)
+    config["triggers"] = triggers.normalize(config.get("triggers"))
     return config
 
 

@@ -53,6 +53,8 @@ new Vue({
             webhookDraft: '',
             // Result of "Send test", shown next to the button: { ok, text } or null; 'sending' while it runs.
             webhookResult: null,
+            // Result of "Copy URL" in the Triggers section.
+            triggerNote: '',
             suppressClick: false,
             suppressLaneClick: false
         };
@@ -109,6 +111,18 @@ new Vue({
         }
     },
     methods: {
+        copyTriggerUrl() {
+            call('trigger_url').then(url => {
+                if (!url) { this.triggerNote = 'Allow triggers and save first'; return; }
+                const area = document.createElement('textarea');
+                area.value = url;
+                document.body.appendChild(area);
+                area.select();
+                const ok = document.execCommand('copy');
+                area.remove();
+                this.triggerNote = ok ? 'Copied' : 'Could not copy';
+            }).catch(error => { this.triggerNote = `Could not copy: ${error.message || error}`; });
+        },
         saveConfig() {
             if (this.webhookEditing) this.applyWebhook();   // a typed but not applied URL is saved too
             call('save_config', this.config)

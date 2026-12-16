@@ -8,12 +8,13 @@ from datetime import datetime, timedelta
 from apscheduler.triggers.interval import IntervalTrigger
 
 from src.activity import ActivityTracker, SnapshotSender
-from src.config import ACTIVITY_PATH, LOG_PATH
+from src.config import ACTIVITY_PATH, LOG_PATH, save_config
 from src.conference import detector as conference
 from src.gate import ReminderGate
 from src.library import LIBRARY, page_settings
 from src.logs import DRINKS, MAX_WATER_ML, drinks_today_ml, water_today_ml
 from src.session_lock import is_locked
+from src.triggers import TriggerServer, ensure_token, trigger_url
 
 # Determine root script directory
 script_dir = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -50,8 +51,13 @@ def emit(event_type, **fields):
 
 
 def _gate_event(event_type, **fields):
+    global _window_seen
     if event_type == "screen":
         activity.set_locked(fields["state"] == "locked")
+    elif event_type in ("reminder_shown", "reminder_closed"):
+        _window_seen = datetime.now()
+        if event_type == "reminder_shown" and fields["trigger"] != "now":
+            _last_done[fields["module"]] = _window_seen
     return emit(event_type, **fields)
 
 
@@ -77,10 +83,18 @@ def build_snapshot():
     """The state Home Assistant keeps as sensors (event "snapshot")."""
     drinks = drinks_today_ml()
     goal = page_settings("water", (current_config or {}).get("water", {})).get("daily_goal_ml", 2000)
-    return {"paused_until": _local_iso(paused_until) if is_paused() else None,
+    return {**trigger_fields(),
+            "paused_until": _local_iso(paused_until) if is_paused() else None,
             "conference": "on" if conference.active else "off",
             "today_ml": sum(drinks.values()), "coffee_ml": drinks["coffee"], "goal_ml": goal,
             "active_min_today": activity.minutes, "next": next_times()}
+
+
+def trigger_fields():
+    """trigger_url for the webhook messages while triggers are on, so the receiver needs no
+    address of this computer of its own."""
+    url = trigger_url((current_config or {}).get("triggers"))
+    return {"trigger_url": url} if url else {}
 
 
 def report_snapshot(snapshot):
@@ -210,6 +224,95 @@ def scheduled_reminder_due(module):
             return False
         _snoozes.pop(module, None)
         return True
+
+# Reminders set off from outside (src/triggers.py). A "due" never stacks on another reminder: it
+# waits until spacing_min after the last window and is ignored within min_repeat_min of the same
+# type. The regular times stay where they are; one is left out when the type was shown or reported
+# done within half the gap before it, so a signal does not get a second reminder shortly after.
+_last_done = {}  # module -> datetime it was last shown (not by hand) or reported done
+_waiting = []    # modules with a "due" that waits for its turn
+_window_seen = None  # datetime a reminder window last opened or closed
+_trigger_lock = threading.RLock()
+
+
+def covered(module, slot, when):
+    """Whether the regular time `slot` of module, falling at `when`, is left out."""
+    config = current_config or {}
+    done = _last_done.get(module)
+    if done is None or not config.get("triggers", {}).get("enabled"):
+        return False
+    interval = config["global_interval"]
+    slots = config[module].get("reminders", [])
+    gap = min(((slot - other) % interval or interval for other in slots), default=interval)
+    return when - done < timedelta(minutes=gap / 2)
+
+
+def _refusal(module):
+    """Why a "due" for module would not be shown now or later, or None."""
+    entry = (current_config or {}).get(module) or {}
+    if not entry.get("enabled"):
+        return "disabled"
+    if is_paused():
+        return "paused"
+    if goal_reached(module, entry):
+        return "goal_reached"
+    if snoozed(module):
+        return "snoozed"
+    return None
+
+
+def on_trigger(module, action, now=None):
+    """A signal from outside; returns (result, reason) for the caller."""
+    now = now or datetime.now()
+    with _trigger_lock:
+        if action == "done":
+            logging.info(f"Trigger: {module} done")
+            _last_done[module] = now
+            if module in _waiting:
+                _waiting.remove(module)
+            with _snooze_lock:
+                _snoozes.pop(module, None)
+            gate.cancel(module)
+            return "done", None
+        reason = _refusal(module)
+        done = _last_done.get(module)
+        repeat = (current_config or {}).get("triggers", {}).get("min_repeat_min", 0)
+        if not reason and done is not None and now - done < timedelta(minutes=repeat):
+            reason = "recent"
+        if not reason and (module in _waiting or gate.pending == module):
+            reason = "already_waiting"
+        if reason:
+            logging.info(f"Trigger: {module} due, ignored ({reason})")
+            return "ignored", reason
+        logging.info(f"Trigger: {module} due")
+        _waiting.append(module)
+        result = release_waiting(now)
+        if module in _waiting:
+            return "waiting", "spacing"
+        return result, None
+
+
+def release_waiting(now=None):
+    """Hand the oldest waiting "due" to the gate once no window is open and the last one is
+    spacing_min old; returns the gate's answer or None."""
+    now = now or datetime.now()
+    with _trigger_lock:
+        if not _waiting or gate.window_open:
+            return None
+        spacing = (current_config or {}).get("triggers", {}).get("spacing_min", 0)
+        if _window_seen is not None and now - _window_seen < timedelta(minutes=spacing):
+            return None
+        module = _waiting.pop(0)
+        reason = _refusal(module)
+        if reason:
+            emit("reminder_skipped", module=module,
+                 reason=reason if reason in ("paused", "goal_reached", "snoozed") else "dropped")
+            return "ignored"
+        return gate.request(module, current_config[module], trigger="external")
+
+
+trigger_server = TriggerServer(on_trigger, LIBRARY)
+
 
 def update_status(status):
     global current_status
@@ -415,6 +518,10 @@ def schedule_reminders(scheduler, config):
     current_config = config
     conference.configure(config.get("conference"))
     conference.start()
+    triggers = config.get("triggers") or {}
+    if ensure_token(triggers):
+        save_config(config)
+    listening_changed = trigger_server.configure(triggers)
     scheduler.remove_all_jobs()
     interval_minutes = config["global_interval"]
     logging.info(f"Scheduling reminders with {interval_minutes} minute intervals")
@@ -449,6 +556,7 @@ def schedule_reminders(scheduler, config):
     def check_and_trigger_reminders():
         current_time = datetime.now()
         gate.tick()
+        release_waiting()
         try:
             activity.tick()
             snapshots.tick()
@@ -477,13 +585,18 @@ def schedule_reminders(scheduler, config):
                     if time_to_reminder < 0:
                         time_to_reminder += interval_minutes * 60
 
-                    if not at_goal and 0 <= time_to_reminder < time_to_next:
+                    due_at = current_time + timedelta(seconds=time_to_reminder)
+                    if not at_goal and 0 <= time_to_reminder < time_to_next \
+                            and not covered(module, reminder, due_at):
                         time_to_next = time_to_reminder
                         next_reminder = reminder
                         next_reminder_type = module
 
                     if elapsed_minutes == (reminder % interval_minutes) and elapsed_seconds < 1:
-                        if scheduled_reminder_due(module):
+                        if covered(module, reminder, current_time):
+                            logging.info(f"Skipping scheduled {module} reminder: done a short while ago")
+                            emit("reminder_skipped", module=module, reason="done")
+                        elif scheduled_reminder_due(module):
                             trigger_reminder(module, config[module])
                         else:
                             logging.info(f"Skipping scheduled {module} reminder: it is snoozed")
@@ -519,3 +632,5 @@ def schedule_reminders(scheduler, config):
 
     # First run now, so STATUS names the next reminder right after start or reload.
     scheduler.add_job(check_and_trigger_reminders, IntervalTrigger(seconds=1), next_run_time=datetime.now())
+    if listening_changed and trigger_fields():
+        report_snapshot(build_snapshot())  # tell the receiver the new URL now
